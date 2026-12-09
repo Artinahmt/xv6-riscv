@@ -6,12 +6,24 @@
 #include "proc.h"
 #include "defs.h"
 #include "pinfo.h"
+#if defined(SCHED_MLFQ)
+#define MLFQ_ENABLED
+#elif defined(SCHED_CFS)
+#define CFS_ENABLED
+#else
+#define RR_ENABLED
+#endif
 
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
 
 struct proc *initproc;
+#ifdef MLFQ_ENABLED
+struct spinlock mlfq_lock;
+static uint mlfq_random_state = 1;
+static uint mlfq_last_tick = 0;
+#endif
 
 int nextpid = 1;
 struct spinlock pid_lock;
@@ -52,6 +64,9 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  #ifdef MLFQ_ENABLED
+  initlock(&mlfq_lock, "mlfq");
+  #endif
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;

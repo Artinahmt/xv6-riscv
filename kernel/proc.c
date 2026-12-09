@@ -21,8 +21,8 @@ struct proc proc[NPROC];
 struct proc *initproc;
 #ifdef MLFQ_ENABLED
 struct spinlock mlfq_lock;
-static uint mlfq_random_state = 1;
-static uint mlfq_last_tick = 0;
+//static uint mlfq_random_state = 1;
+//static uint mlfq_last_tick = 0;
 #endif
 
 int nextpid = 1;
@@ -455,6 +455,47 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+#ifdef MLFQ_ENABLED
+static void
+mlfq_update_aging(void)
+{
+  struct proc *p;
+  uint now;
+
+  // Read global tick count without holding any process lock.
+  acquire(&tickslock);
+  now = ticks;
+  release(&tickslock);
+
+  acquire(&mlfq_lock);
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+
+    // Waiting time increases only while the process is RUNNABLE.
+    if(p->state == RUNNABLE) {
+      p->waiting_time = now - p->queue_entry_time;
+
+      // Promote queue 3 to queue 2 after 800 waiting ticks.
+      if(p->queue == 3 && p->waiting_time >= 800) {
+        p->queue = 2;
+        p->queue_entry_time = now;
+        p->waiting_time = 0;
+      }
+      // Promote queue 2 to queue 1 after another 800 ticks.
+      else if(p->queue == 2 && p->waiting_time >= 800) {
+        p->queue = 1;
+        p->queue_entry_time = now;
+        p->waiting_time = 0;
+      }
+    }
+
+    release(&p->lock);
+  }
+
+  release(&mlfq_lock);
+}
+#endif
 void
 scheduler(void)
 {
@@ -470,6 +511,10 @@ scheduler(void)
     // and wfi.
     intr_on();
     intr_off();
+
+  #ifdef MLFQ_ENABLED
+    mlfq_update_aging();
+  #endif
 
     int found = 0;
     for (p = proc; p < &proc[NPROC]; p++) {

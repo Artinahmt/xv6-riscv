@@ -9,7 +9,13 @@ struct pinfo {
   int state;
   uint64 sz;
   char name[16];
+
+  // MLFQ scheduling information
+  int queue;
+  uint waiting_time;
+  int burst_time;
+  int confidence;
+  int quantum_ticks;
 };
 
 #endif
-

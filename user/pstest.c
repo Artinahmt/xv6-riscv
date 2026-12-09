@@ -6,7 +6,7 @@
 int
 main(void)
 {
-  struct pinfo processes[NPROC];
+  static struct pinfo processes[NPROC];
   int count;
   int found_self = 0;
   int found_child = 0;

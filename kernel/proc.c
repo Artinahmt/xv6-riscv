@@ -1045,6 +1045,11 @@ getprocs(uint64 user_buf, int max)
     info.sz = p->sz;
 
     safestrcpy(info.name, p->name, sizeof(info.name));
+    info.queue = p->queue;
+    info.waiting_time = p->waiting_time;
+    info.burst_time = p->burst_time;
+    info.confidence = p->confidence;
+    info.quantum_ticks = p->quantum_ticks;
 
     release(&p->lock);
     release(&wait_lock);

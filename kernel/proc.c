@@ -21,7 +21,8 @@ struct proc proc[NPROC];
 struct proc *initproc;
 #ifdef MLFQ_ENABLED
 struct spinlock mlfq_lock;
-//static uint mlfq_random_state = 1;
+static uint mlfq_random_state = 1;
+static int mlfq_rr_cursor = -1;
 //static uint mlfq_last_tick = 0;
 #endif
 
@@ -496,6 +497,130 @@ mlfq_update_aging(void)
   release(&mlfq_lock);
 }
 #endif
+#ifdef MLFQ_ENABLED
+static uint
+mlfq_rand(void)
+{
+  mlfq_random_state =
+    (1103515245 * mlfq_random_state + 12345) & 0x7fffffff;
+  return mlfq_random_state % 100;
+}
+#endif
+#ifdef MLFQ_ENABLED
+static struct proc *
+mlfq_pick_proc(void)
+{
+  struct proc *p;
+  struct proc *selected = 0;
+  struct proc *q2[NPROC];
+  int q2_count = 0;
+  int highest_queue = 4;
+  int i, j;
+
+  acquire(&mlfq_lock);
+
+  // Find the highest-priority queue that has a RUNNABLE process.
+  for(p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->state == RUNNABLE && p->queue < highest_queue)
+      highest_queue = p->queue;
+    release(&p->lock);
+  }
+
+  if(highest_queue == 1) {
+    // Round Robin: search circularly after the last selected process.
+    for(i = 1; i <= NPROC; i++) {
+      int index = (mlfq_rr_cursor + i) % NPROC;
+      p = &proc[index];
+
+      acquire(&p->lock);
+      if(p->state == RUNNABLE && p->queue == 1) {
+        selected = p;
+        mlfq_rr_cursor = index;
+        break; // Return with p->lock held.
+      }
+      release(&p->lock);
+    }
+  }
+  else if(highest_queue == 2) {
+    // Collect runnable processes from queue 2.
+    for(p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if(p->state == RUNNABLE && p->queue == 2)
+        q2[q2_count++] = p;
+      release(&p->lock);
+    }
+
+    // Sort by Burst Time in ascending order.
+    for(i = 0; i < q2_count; i++) {
+      for(j = i + 1; j < q2_count; j++) {
+        if(q2[j]->burst_time < q2[i]->burst_time ||
+           (q2[j]->burst_time == q2[i]->burst_time &&
+            q2[j]->pid < q2[i]->pid)) {
+          p = q2[i];
+          q2[i] = q2[j];
+          q2[j] = p;
+        }
+      }
+    }
+
+    // Select the first process accepted by the confidence test.
+    for(i = 0; i < q2_count; i++) {
+      if((int)mlfq_rand() <= q2[i]->confidence) {
+        selected = q2[i];
+        break;
+      }
+    }
+
+    // If none was selected, choose the last process.
+    if(selected == 0 && q2_count > 0)
+      selected = q2[q2_count - 1];
+
+    if(selected != 0) {
+      acquire(&selected->lock);
+      if(selected->state != RUNNABLE || selected->queue != 2) {
+        release(&selected->lock);
+        selected = 0;
+      }
+    }
+  }
+  else if(highest_queue == 3) {
+    // FCFS: choose the process that entered the queue first.
+    uint oldest = 0;
+    int first = 1;
+
+    for(p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+
+      if(p->state == RUNNABLE && p->queue == 3 &&
+         (first || p->queue_entry_time < oldest ||
+          (p->queue_entry_time == oldest &&
+           (selected == 0 || p->pid < selected->pid)))) {
+        selected = p;
+        oldest = p->queue_entry_time;
+        first = 0;
+      }
+
+      release(&p->lock);
+    }
+
+    if(selected != 0) {
+      acquire(&selected->lock);
+      if(selected->state != RUNNABLE || selected->queue != 3) {
+        release(&selected->lock);
+        selected = 0;
+      }
+    }
+  }
+
+  if(selected != 0) {
+    selected->waiting_time = 0;
+  }
+
+  release(&mlfq_lock);
+  return selected; // If non-null, selected->lock is still held.
+}
+#endif
 void
 scheduler(void)
 {
@@ -503,45 +628,52 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
-  for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
-    intr_on();
-    intr_off();
+  for(;;) {
+  intr_on();
+  intr_off();
+
+  int found = 0;
 
   #ifdef MLFQ_ENABLED
-    mlfq_update_aging();
+  mlfq_update_aging();
+
+  p = mlfq_pick_proc();
+
+  if(p != 0) {
+    p->state = RUNNING;
+    c->proc = p;
+
+    swtch(&c->context, &p->context);
+
+    mycpu()->intena = 0;
+    c->proc = 0;
+    found = 1;
+
+    release(&p->lock);
+  }
+  #else
+  for(p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+
+    if(p->state == RUNNABLE) {
+      p->state = RUNNING;
+      c->proc = p;
+
+      swtch(&c->context, &p->context);
+
+      mycpu()->intena = 0;
+      c->proc = 0;
+      found = 1;
+    }
+
+    release(&p->lock);
+  }
   #endif
 
-    int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
-
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
-      }
-      release(&p->lock);
-    }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
+    if(found == 0)
       asm volatile("wfi");
-    }
   }
+  
 }
 
 // Switch to scheduler.  Must hold only p->lock

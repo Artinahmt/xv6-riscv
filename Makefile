@@ -62,7 +62,19 @@ OBJDUMP = $(TOOLPREFIX)objdump
 
 # Deterministic builds.
 DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
+ifndef SCHEDULER
+SCHEDULER := RR
+endif
 
+ifeq ($(SCHEDULER),RR)
+CFLAGS += -DSCHED_RR
+else ifeq ($(SCHEDULER),MLFQ)
+CFLAGS += -DSCHED_MLFQ
+else ifeq ($(SCHEDULER),CFS)
+CFLAGS += -DSCHED_CFS
+else
+$(error Invalid SCHEDULER. Use RR, MLFQ or CFS)
+endif
 CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
 CFLAGS += $(DETFLAGS)
 CFLAGS += -march=rv64gc

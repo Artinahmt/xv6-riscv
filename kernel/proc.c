@@ -328,7 +328,22 @@ kfork(void)
   np->parent = p;
   release(&wait_lock);
 
+#ifdef MLFQ_ENABLED
+  uint now;
+
+  acquire(&tickslock);
+  now = ticks;
+  release(&tickslock);
+#endif
+
   acquire(&np->lock);
+
+#ifdef MLFQ_ENABLED
+  np->queue_entry_time = now;
+  np->waiting_time = 0;
+  np->quantum_ticks = 0;
+#endif
+
   np->state = RUNNABLE;
   release(&np->lock);
 
@@ -621,6 +636,38 @@ mlfq_pick_proc(void)
   return selected; // If non-null, selected->lock is still held.
 }
 #endif
+#ifdef MLFQ_ENABLED
+int
+mlfq_timer_should_yield(void)
+{
+  struct proc *p = myproc();
+  int should_yield = 0;
+
+  if(p == 0)
+    return 0;
+
+  acquire(&p->lock);
+
+  if(p->state == RUNNING) {
+    if(p->queue == 1) {
+      p->quantum_ticks++;
+
+      if(p->quantum_ticks >= 5)
+        should_yield = 1;
+    }
+    else if(p->queue == 2) {
+      should_yield = 1;
+    }
+    else if(p->queue == 3) {
+      should_yield = 0;
+    }
+  }
+
+  release(&p->lock);
+
+  return should_yield;
+}
+#endif
 void
 scheduler(void)
 {
@@ -708,7 +755,23 @@ void
 yield(void)
 {
   struct proc *p = myproc();
+
+#ifdef MLFQ_ENABLED
+  uint now;
+
+  acquire(&tickslock);
+  now = ticks;
+  release(&tickslock);
+#endif
+
   acquire(&p->lock);
+
+#ifdef MLFQ_ENABLED
+  p->queue_entry_time = now;
+  p->waiting_time = 0;
+  p->quantum_ticks = 0;
+#endif
+
   p->state = RUNNABLE;
   sched();
   release(&p->lock);
@@ -784,19 +847,22 @@ wakeup(void *chan)
 {
   struct proc *p;
 
-  for (p = proc; p < &proc[NPROC]; p++) {
+  for(p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
-    if (p->chan == chan) {
-      // If the process is waiting for wakeups on this channel,
-      // signal that the wakeup happened by clearing p->chan.
+
+    if(p->chan == chan) {
       p->chan = 0;
 
-      // If this waiting process has gotten so far as to actually
-      // go to sleep, also set it back to RUNNING.
-      if (p->state == SLEEPING) {
+      if(p->state == SLEEPING) {
+        #ifdef MLFQ_ENABLED
+        p->queue_entry_time = ticks;
+        p->waiting_time = 0;
+        p->quantum_ticks = 0;
+        #endif
         p->state = RUNNABLE;
       }
     }
+
     release(&p->lock);
   }
 }

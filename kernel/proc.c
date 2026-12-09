@@ -522,105 +522,140 @@ mlfq_rand(void)
 }
 #endif
 #ifdef MLFQ_ENABLED
+struct mlfq_candidate {
+  struct proc *proc;
+  int burst_time;
+  int confidence;
+  int pid;
+};
+#endif
+#ifdef MLFQ_ENABLED
 static struct proc *
 mlfq_pick_proc(void)
 {
   struct proc *p;
   struct proc *selected = 0;
-  struct proc *q2[NPROC];
+  struct mlfq_candidate q2[NPROC];
   int q2_count = 0;
   int highest_queue = 4;
   int i, j;
+  int selected_index = -1;
+
+  uint oldest_time = 0;
+  int oldest_pid = 0;
 
   acquire(&mlfq_lock);
 
-  // Find the highest-priority queue that has a RUNNABLE process.
+  // Find the highest-priority non-empty queue.
   for(p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
+
     if(p->state == RUNNABLE && p->queue < highest_queue)
       highest_queue = p->queue;
+
     release(&p->lock);
   }
 
+  // Queue 1: Round Robin.
   if(highest_queue == 1) {
-    // Round Robin: search circularly after the last selected process.
     for(i = 1; i <= NPROC; i++) {
       int index = (mlfq_rr_cursor + i) % NPROC;
       p = &proc[index];
 
       acquire(&p->lock);
+
       if(p->state == RUNNABLE && p->queue == 1) {
         selected = p;
         mlfq_rr_cursor = index;
-        break; // Return with p->lock held.
+        break;
       }
+
       release(&p->lock);
     }
   }
+
+  // Queue 2: SJF with confidence-based selection.
   else if(highest_queue == 2) {
-    // Collect runnable processes from queue 2.
+
+    // Copy candidate information while holding each process lock.
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if(p->state == RUNNABLE && p->queue == 2)
-        q2[q2_count++] = p;
+
+      if(p->state == RUNNABLE && p->queue == 2) {
+        q2[q2_count].proc = p;
+        q2[q2_count].burst_time = p->burst_time;
+        q2[q2_count].confidence = p->confidence;
+        q2[q2_count].pid = p->pid;
+        q2_count++;
+      }
+
       release(&p->lock);
     }
 
-    // Sort by Burst Time in ascending order.
+    // Sort candidates by burst time, then by PID.
     for(i = 0; i < q2_count; i++) {
       for(j = i + 1; j < q2_count; j++) {
-        if(q2[j]->burst_time < q2[i]->burst_time ||
-           (q2[j]->burst_time == q2[i]->burst_time &&
-            q2[j]->pid < q2[i]->pid)) {
-          p = q2[i];
+        if(q2[j].burst_time < q2[i].burst_time ||
+           (q2[j].burst_time == q2[i].burst_time &&
+            q2[j].pid < q2[i].pid)) {
+
+          struct mlfq_candidate temp = q2[i];
           q2[i] = q2[j];
-          q2[j] = p;
+          q2[j] = temp;
         }
       }
     }
 
-    // Select the first process accepted by the confidence test.
+    // Apply confidence-based selection.
     for(i = 0; i < q2_count; i++) {
-      if((int)mlfq_rand() <= q2[i]->confidence) {
-        selected = q2[i];
+      if((int)mlfq_rand() <= q2[i].confidence) {
+        selected_index = i;
         break;
       }
     }
 
-    // If none was selected, choose the last process.
-    if(selected == 0 && q2_count > 0)
-      selected = q2[q2_count - 1];
+    // If none passes, choose the last candidate.
+    if(selected_index == -1 && q2_count > 0)
+      selected_index = q2_count - 1;
 
-    if(selected != 0) {
+    if(selected_index >= 0) {
+      selected = q2[selected_index].proc;
       acquire(&selected->lock);
+
       if(selected->state != RUNNABLE || selected->queue != 2) {
         release(&selected->lock);
         selected = 0;
       }
     }
   }
+
+  // Queue 3: FCFS.
   else if(highest_queue == 3) {
-    // FCFS: choose the process that entered the queue first.
-    uint oldest = 0;
     int first = 1;
 
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
 
-      if(p->state == RUNNABLE && p->queue == 3 &&
-         (first || p->queue_entry_time < oldest ||
-          (p->queue_entry_time == oldest &&
-           (selected == 0 || p->pid < selected->pid)))) {
-        selected = p;
-        oldest = p->queue_entry_time;
-        first = 0;
+      if(p->state == RUNNABLE && p->queue == 3) {
+        if(first ||
+           p->queue_entry_time < oldest_time ||
+           (p->queue_entry_time == oldest_time &&
+            p->pid < oldest_pid)) {
+
+          first = 0;
+          oldest_time = p->queue_entry_time;
+          oldest_pid = p->pid;
+          selected_index = p - proc;
+        }
       }
 
       release(&p->lock);
     }
 
-    if(selected != 0) {
+    if(selected_index >= 0) {
+      selected = &proc[selected_index];
       acquire(&selected->lock);
+
       if(selected->state != RUNNABLE || selected->queue != 3) {
         release(&selected->lock);
         selected = 0;
@@ -628,12 +663,13 @@ mlfq_pick_proc(void)
     }
   }
 
-  if(selected != 0) {
+  if(selected != 0)
     selected->waiting_time = 0;
-  }
 
   release(&mlfq_lock);
-  return selected; // If non-null, selected->lock is still held.
+
+  // If selected is non-null, its lock remains held.
+  return selected;
 }
 #endif
 #ifdef MLFQ_ENABLED

@@ -125,6 +125,13 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  // Initialize MLFQ scheduling information.
+  p->queue = 3;
+  p->queue_entry_time = 0;
+  p->waiting_time = 0;
+  p->burst_time = 2;
+  p->confidence = 50;
+  p->quantum_ticks = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -168,6 +175,12 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->queue = 0;
+  p->queue_entry_time = 0;
+  p->waiting_time = 0;
+  p->burst_time = 0;
+  p->confidence = 0;
+  p->quantum_ticks = 0;
   p->state = UNUSED;
 }
 
@@ -223,6 +236,7 @@ userinit(void)
 
   p = allocproc();
   initproc = p;
+  p->queue = 1;
 
   p->cwd = namei("/");
 

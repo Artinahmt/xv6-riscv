@@ -88,6 +88,13 @@ struct proc {
   int killed;           // If non-zero, have been killed
   int xstate;           // Exit status to be returned to parent's wait
   int pid;              // Process ID
+  // MLFQ scheduling information
+  int queue;                 // MLFQ queue: 1, 2, or 3
+  uint queue_entry_time;     // Tick when process entered its current queue
+  uint waiting_time;         // Time spent waiting in RUNNABLE state
+  int burst_time;            // Estimated CPU burst time
+  int confidence;            // Confidence for SJF selection (0-100)
+  int quantum_ticks;         // Ticks used in the current RR time slice
 
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process

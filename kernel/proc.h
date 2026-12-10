@@ -101,4 +101,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  int queue;          // شماره صف: 1، 2 یا 3
+  uint64 queue_enter; // تیک ورود به صف (برای FCFS)
+  int wait_time;      // زمان انتظار در حالت RUNNABLE
+  int burst;          // Time Burst
+  int confidence;     // 0..100
+  int quantum_ticks;  // تیک‌های مصرف‌شده از کوانتوم
 };

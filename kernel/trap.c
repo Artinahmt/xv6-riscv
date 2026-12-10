@@ -81,9 +81,15 @@ usertrap(void)
   if (killed(p))
     kexit(-1);
 
+  if(which_dev == 2) printf("pid=%d q=%d qt=%d\n", p->pid, p->queue, p->quantum_ticks);
+
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2)
+  if(which_dev == 2){
+#ifdef MLFQ
+  if(mlfq_should_yield())
+#endif
     yield();
+}
 
   prepare_return();
 
@@ -154,8 +160,13 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2 && myproc() != 0)
-    yield();
+
+  if(which_dev == 2 && myproc() != 0){
+  #ifdef MLFQ
+    if(mlfq_should_yield())
+  #endif
+      yield();
+  }
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -171,6 +182,9 @@ clockintr()
     ticks++;
     wakeup(&ticks);
     release(&tickslock);
+    #ifdef MLFQ
+      mlfq_tick();
+    #endif
   }
 
   // ask for the next timer interrupt. this also clears

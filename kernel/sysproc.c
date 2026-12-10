@@ -8,6 +8,15 @@
 #include "vm.h"
 
 uint64
+sys_setsched(void)
+{
+  int b, c;
+  argint(0, &b);
+  argint(1, &c);
+  return setsched(b, c);
+}
+
+uint64
 sys_exit(void)
 {
   int n;

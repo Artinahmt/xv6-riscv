@@ -7,6 +7,8 @@
 #include "defs.h"
 #include "pinfo.h"
 
+extern uint ticks;
+
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -15,6 +17,24 @@ struct proc *initproc;
 
 int nextpid = 1;
 struct spinlock pid_lock;
+
+static struct spinlock randlock;
+static uint64 rseed = 12345;
+
+// ضرایب glibc-style: a=1103515245, c=12345, m=2^31
+// مقدار m توان ۲ است (محاسبه ارزان) و a و c شرایط Hull-Dobell
+// را دارند (c فرد است، a-1 بر ۴ بخش‌پذیر است) پس دوره کامل 2^31 دارد.
+// بیت‌های پایین LCG ضعیف‌اند، پس از بیت‌های بالاتر (>>16) استفاده می‌کنیم.
+int
+rand100(void)
+{
+  acquire(&randlock);
+  rseed = (1103515245ULL * rseed + 12345ULL) % 2147483648ULL;
+  int r = (int)((rseed >> 16) % 100);
+  release(&randlock);
+  return r;
+}
+
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
@@ -52,6 +72,7 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&randlock, "rand");
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -125,6 +146,14 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+
+
+  p->queue = 3;
+p->queue_enter = ticks;
+p->wait_time = 0;
+p->burst = 2;
+p->confidence = 50;
+p->quantum_ticks = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -222,6 +251,7 @@ userinit(void)
   struct proc *p;
 
   p = allocproc();
+  p->queue = 1;
   initproc = p;
 
   p->cwd = namei("/");
@@ -293,6 +323,9 @@ kfork(void)
   pid = np->pid;
 
   release(&np->lock);
+
+  if(p->pid == 1)   // init دارد shell را می‌سازد
+  np->queue = 1;
 
   acquire(&wait_lock);
   np->parent = p;
@@ -426,6 +459,143 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+
+
+#ifdef MLFQ
+static int rr_last = 0;
+
+// با قفل p->lock برمی‌گرداند، یا 0 اگر چیزی پیدا نشد
+static struct proc*
+pick_mlfq(void)
+{
+  struct proc *p;
+
+  // ---- صف ۱: Round Robin، شروع از بعد از آخرین اجراشده ----
+  for(int i = 1; i <= NPROC; i++){
+    p = &proc[(rr_last + i) % NPROC];
+    acquire(&p->lock);
+    if(p->state == RUNNABLE && p->queue == 1){
+      rr_last = p - proc;
+      return p;
+    }
+    release(&p->lock);
+  }
+
+  // ---- صف ۲: SJF احتمالاتی ----
+  struct proc *cand[NPROC];
+  int n = 0;
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state == RUNNABLE && p->queue == 2)
+      cand[n++] = p;
+    release(&p->lock);
+  }
+  if(n > 0){
+    // مرتب‌سازی درجی: burst کم به زیاد، تساوی با pid
+    for(int i = 1; i < n; i++){
+      struct proc *k = cand[i];
+      int j = i - 1;
+      while(j >= 0 && (cand[j]->burst > k->burst ||
+            (cand[j]->burst == k->burst && cand[j]->pid > k->pid))){
+        cand[j+1] = cand[j];
+        j--;
+      }
+      cand[j+1] = k;
+    }
+    for(int i = 0; i < n; i++){
+      if(i == n-1 || rand100() <= cand[i]->confidence){
+        p = cand[i];
+        acquire(&p->lock);
+        if(p->state == RUNNABLE && p->queue == 2)
+          return p;
+        release(&p->lock);
+        return 0;   // وضعیت عوض شده، دور بعد دوباره
+      }
+    }
+  }
+
+  // ---- صف ۳: FCFS ----
+  struct proc *best = 0;
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state == RUNNABLE && p->queue == 3 &&
+       (best == 0 || p->queue_enter < best->queue_enter ||
+        (p->queue_enter == best->queue_enter && p->pid < best->pid)))
+      best = p;
+    release(&p->lock);
+  }
+  if(best){
+    acquire(&best->lock);
+    if(best->state == RUNNABLE && best->queue == 3)
+      return best;
+    release(&best->lock);
+  }
+  return 0;
+}
+
+// هر تیک سراسری یک بار صدا زده می‌شود (از clockintr)
+void
+mlfq_tick(void)
+{
+  struct proc *p;
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state == RUNNABLE){
+      p->wait_time++;
+      if(p->queue > 1 && p->wait_time >= AGING_LIMIT){
+        p->queue--;
+        p->wait_time = 0;
+        p->queue_enter = ticks;
+        p->quantum_ticks = 0;
+      }
+    }
+    release(&p->lock);
+  }
+}
+
+// از usertrap/kerneltrap در وقفه ساعت صدا زده می‌شود
+int
+mlfq_should_yield(void)
+{
+  struct proc *p = myproc();
+  int q, qt;
+  acquire(&p->lock);
+  p->quantum_ticks++;
+  q = p->queue;
+  qt = p->quantum_ticks;
+  release(&p->lock);
+
+  if(q == 1)
+    return qt >= QUANTUM_RR;
+
+  // صف ۲ و ۳ با ساعت قطع نمی‌شوند، مگر این‌که فرآیندی
+  // در صف بالاتر آماده باشد (وگرنه shell گرسنه می‌ماند)
+  for(struct proc *pp = proc; pp < &proc[NPROC]; pp++){
+    if(pp == p) continue;
+    acquire(&pp->lock);
+    int hit = (pp->state == RUNNABLE && pp->queue < q);
+    release(&pp->lock);
+    if(hit) return 1;
+  }
+  return 0;
+}
+
+int
+setsched(int burst, int conf)
+{
+  struct proc *p = myproc();
+  if(burst < 1 || conf < 0 || conf > 100)
+    return -1;
+  acquire(&p->lock);
+  p->burst = burst;
+  p->confidence = conf;
+  release(&p->lock);
+  return 0;
+}
+#endif
+
+
+
 void
 scheduler(void)
 {
@@ -433,6 +603,27 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+
+  #ifdef MLFQ
+  for(;;){
+    intr_on();
+    intr_off();
+    p = pick_mlfq();
+    if(p){
+      p->state = RUNNING;
+      p->wait_time = 0;
+      p->quantum_ticks = 0;
+      c->proc = p;
+      swtch(&c->context, &p->context);
+      c->proc = 0;
+      release(&p->lock);
+    } else {
+      asm volatile("wfi");
+    }
+  }
+  #else
+
+
   for (;;) {
     // The most recent process to run may have had interrupts
     // turned off; enable them to avoid a deadlock if all
@@ -468,6 +659,8 @@ scheduler(void)
       asm volatile("wfi");
     }
   }
+  #endif
+
 }
 
 // Switch to scheduler.  Must hold only p->lock
@@ -504,6 +697,7 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  p->queue_enter = ticks;
   sched();
   release(&p->lock);
 }
@@ -589,6 +783,7 @@ wakeup(void *chan)
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
+        p->queue_enter = ticks;
       }
     }
     release(&p->lock);
@@ -613,6 +808,7 @@ kkill(int pid)
       if (p->state == SLEEPING) {
         // Wake process from sleep().
         p->state = RUNNABLE;
+        p->queue_enter = ticks;
       }
       release(&p->lock);
       return 0;
@@ -719,6 +915,12 @@ getprocs(uint64 user_buf, int max)
 
     acquire(&wait_lock);
     acquire(&p->lock);
+
+    tmp[n].queue = p->queue;
+    tmp[n].wait_time = p->wait_time;
+    tmp[n].burst = p->burst;
+    tmp[n].confidence = p->confidence;
+
 
     if(p->state == UNUSED) {
       release(&p->lock);

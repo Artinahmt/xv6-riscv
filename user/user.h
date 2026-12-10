@@ -27,6 +27,7 @@ int pause(int);
 int uptime(void);
 int sync(void);
 int getprocs(struct pinfo *buf, int max);
+int setsched(int, int);
 
 // ulib.c
 int stat(const char *, struct stat *);

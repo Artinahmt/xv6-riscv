@@ -16,7 +16,7 @@ main(void)
   }
 
   //printf("PID  PPID  STATE      SIZE  NAME\n");
-
+printf("PID PPID STATE SIZE QUEUE WAIT BURST CONF NAME\n");
   for(int i = 0; i < count; i++) {
     char *state;
 
@@ -41,11 +41,11 @@ main(void)
       break;
     }
 
-    printf("PID PPID STATE SIZE QUEUE WAIT BURST CONF NAME\n");
+    
 // برای هر سطر:
-printf("%d %d %s %d %d %d %d %d %s\n", b[i].pid, b[i].ppid, st,
-       (int)b[i].sz, b[i].queue, b[i].wait_time, b[i].burst,
-       b[i].confidence, b[i].name);
+printf("%d %d %s %d %d %d %d %d %s\n", processes[i].pid, processes[i].ppid, state,
+       (int)processes[i].sz, processes[i].queue, processes[i].wait_time, processes[i].burst,
+       processes[i].confidence, processes[i].name);
   }
 
   exit(0);

@@ -916,10 +916,10 @@ getprocs(uint64 user_buf, int max)
     acquire(&wait_lock);
     acquire(&p->lock);
 
-    tmp[n].queue = p->queue;
-    tmp[n].wait_time = p->wait_time;
-    tmp[n].burst = p->burst;
-    tmp[n].confidence = p->confidence;
+    info.queue = p->queue;
+info.wait_time = p->wait_time;
+info.burst = p->burst;
+info.confidence = p->confidence;
 
 
     if(p->state == UNUSED) {

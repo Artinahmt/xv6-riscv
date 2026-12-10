@@ -16,34 +16,34 @@ main(void)
   }
 
   //printf("PID  PPID  STATE      SIZE  NAME\n");
-printf("PID PPID STATE SIZE QUEUE WAIT BURST CONF NAME\n");
+printf("PID\tPPID\tSTATE\t\tSIZE\tQUEUE\tWAIT\tBURST\tCONF\tNAME\n");
   for(int i = 0; i < count; i++) {
     char *state;
 
     switch(processes[i].state) {
     case 1:
-      state = "USED";
+      state = "USED      ";
       break;
     case 2:
       state = "SLEEPING";
       break;
     case 3:
-      state = "RUNNABLE";
+      state = "RUNNABLE   ";
       break;
     case 4:
-      state = "RUNNING";
+      state = "RUNNING    ";
       break;
     case 5:
-      state = "ZOMBIE";
+      state = "ZOMBIE  ";
       break;
     default:
-      state = "UNKNOWN";
+      state = "UNKNOWN  ";
       break;
     }
 
     
 // برای هر سطر:
-printf("%d %d %s %d %d %d %d %d %s\n", processes[i].pid, processes[i].ppid, state,
+printf("%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s\n", processes[i].pid, processes[i].ppid, state,
        (int)processes[i].sz, processes[i].queue, processes[i].wait_time, processes[i].burst,
        processes[i].confidence, processes[i].name);
   }

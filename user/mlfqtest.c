@@ -10,6 +10,7 @@ main(void)
   for(int i = 0; i < 5; i++){
     if(fork() == 0){
       setsched(bursts[i], 70);
+      pause(100);   // اگر در نسخه‌ی شما sleep نبود، pause(100) را امتحان کنید
       int start = uptime();
       long cnt = 0;
       while(uptime() - start < dur)

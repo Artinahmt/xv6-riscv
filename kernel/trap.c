@@ -81,7 +81,7 @@ usertrap(void)
   if (killed(p))
     kexit(-1);
 
-  if(which_dev == 2) printk("pid=%d q=%d qt=%d\n", p->pid, p->queue, p->quantum_ticks);
+  if(which_dev == 2) //printk("pid=%d q=%d qt=%d\n", p->pid, p->queue, p->quantum_ticks);
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2){

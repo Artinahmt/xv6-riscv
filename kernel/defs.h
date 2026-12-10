@@ -107,6 +107,8 @@ int             getprocs(uint64, int);
 void mlfq_tick(void);
 int  mlfq_should_yield(void);
 int  setsched(int, int);
+int             setnice(int, int);
+int             cfs_tick(void);
 
 // swtch.S
 void            swtch(struct context*, struct context*);

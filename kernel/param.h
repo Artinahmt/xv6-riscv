@@ -14,3 +14,10 @@
 #define USERSTACK   1                 // user stack pages
 #define QUANTUM_RR  5     // کوانتوم نوبت گردشی (تیک)
 #define AGING_LIMIT 100   // آستانه افزایش سن (تیک)
+// ---- CFS ----
+#define NICE_MIN        (-20)
+#define NICE_MAX        19
+#define NICE0_WEIGHT    1024
+#define VRUNTIME_SCALE  1000   // ضریب برای جلوگیری از خطای گرد کردن
+#define CFS_PERIOD      12     // L
+#define CFS_MIN_GRAN    2      // min_gran

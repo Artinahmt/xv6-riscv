@@ -6,7 +6,7 @@
 #include "proc.h"
 #include "syscall.h"
 #include "defs.h"
-extern uint64 sys_setsched(void);
+
 // Fetch the uint64 at addr from the current process.
 int
 fetchaddr(uint64 addr, uint64 *ip)
@@ -104,6 +104,8 @@ extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
 extern uint64 sys_getprocs(void);
+extern uint64 sys_setsched(void);
+extern uint64 sys_setnice(void);
 
 
 // An array mapping syscall numbers from syscall.h
@@ -134,6 +136,7 @@ static uint64 (*syscalls[])(void) = {
   [SYS_sync]    = sys_sync,
   [SYS_getprocs]= sys_getprocs,
   [SYS_setsched] sys_setsched,
+  [SYS_setnice] sys_setnice,
   // clang-format on
 };
 

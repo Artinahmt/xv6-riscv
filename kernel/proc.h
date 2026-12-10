@@ -108,4 +108,12 @@ struct proc {
   int burst;          // Time Burst
   int confidence;     // 0..100
   int quantum_ticks;  // تیک‌های مصرف‌شده از کوانتوم
+
+    // CFS
+  int nice;              // -20..19
+  int weight;            // وزن متناظر با nice
+  uint64 vruntime;       // زمان اجرای مجازی (مقیاس ×1000)
+  int slice;             // برش زمانی فعلی (تیک)
+  int slice_ticks;       // تیک‌های مصرف‌شده از برش فعلی
 };
+

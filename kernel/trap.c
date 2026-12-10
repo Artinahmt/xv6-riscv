@@ -87,6 +87,8 @@ usertrap(void)
   if(which_dev == 2){
 #ifdef MLFQ
   if(mlfq_should_yield())
+#elif defined CFS
+  if(cfs_tick())
 #endif
     yield();
 }
@@ -164,6 +166,8 @@ kerneltrap()
   if(which_dev == 2 && myproc() != 0){
   #ifdef MLFQ
     if(mlfq_should_yield())
+  #elif defined CFS
+    if(cfs_tick())
   #endif
       yield();
   }

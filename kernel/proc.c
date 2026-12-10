@@ -21,6 +21,144 @@ struct spinlock pid_lock;
 static struct spinlock randlock;
 static uint64 rseed = 12345;
 
+// ---------- CFS ----------
+// جدول وزن Linux برای nice = -20 .. 19
+static const int nice_to_weight[40] = {
+ /* -20 */ 88761, 71755, 56483, 46273, 36291,
+ /* -15 */ 29154, 23254, 18705, 14949, 11916,
+ /* -10 */  9548,  7620,  6100,  4904,  3906,
+ /*  -5 */  3121,  2501,  1991,  1586,  1277,
+ /*   0 */  1024,   820,   655,   526,   423,
+ /*   5 */   335,   272,   215,   172,   137,
+ /*  10 */   110,    87,    70,    56,    45,
+ /*  15 */    36,    29,    23,    18,    15,
+};
+
+struct spinlock cfs_lock;       // ترتیب قفل: p->lock  ->  cfs_lock
+uint64 cfs_min_vruntime = 0;    // فقط افزایشی است
+
+uint64
+cfs_min_get(void)
+{
+  uint64 v;
+  acquire(&cfs_lock);
+  v = cfs_min_vruntime;
+  release(&cfs_lock);
+  return v;
+}
+
+static void
+cfs_min_update(uint64 m)
+{
+  acquire(&cfs_lock);
+  if(m > cfs_min_vruntime)
+    cfs_min_vruntime = m;
+  release(&cfs_lock);
+}
+
+// فرآیند جدید یا بیدارشده: vruntime = max(vruntime, vruntime_min)
+// باید با p->lock در دست صدا زده شود.
+static void
+cfs_place(struct proc *p)
+{
+  uint64 m = cfs_min_get();
+  if(p->vruntime < m)
+    p->vruntime = m;
+}
+
+// وقفه‌ی تایمر: حسابداری فرآیند در حال اجرا. اگر برشش تمام شد 1 برمی‌گرداند.
+int
+cfs_tick(void)
+{
+  struct proc *p = myproc();
+  int expired = 0;
+
+  if(p == 0)
+    return 0;
+  acquire(&p->lock);
+  if(p->state == RUNNING){
+    p->vruntime += (uint64)VRUNTIME_SCALE * NICE0_WEIGHT / p->weight;
+    p->slice_ticks++;
+    if(p->slice_ticks >= p->slice)
+      expired = 1;
+  }
+  release(&p->lock);
+  return expired;
+}
+
+int
+setnice(int pid, int nice)
+{
+  struct proc *p;
+
+  if(nice < NICE_MIN || nice > NICE_MAX)
+    return -1;
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->pid == pid && p->state != UNUSED){
+      p->nice = nice;
+      p->weight = nice_to_weight[nice - NICE_MIN];
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+// یک دور زمان‌بندی CFS. اگر فرآیندی پیدا شد (یا برای تلاش مجدد) 1 برمی‌گرداند.
+static int
+cfs_schedule(struct cpu *c)
+{
+  struct proc *p, *best = 0;
+  uint64 total_w = 0, best_v = 0, minv = 0;
+  int have_min = 0;
+
+  // مرحله ۱: انتخاب کمترین vruntime (مساوی بود: PID کمتر) و جمع وزن‌ها
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state == RUNNABLE || p->state == RUNNING){
+      total_w += p->weight;
+      if(!have_min || p->vruntime < minv){
+        minv = p->vruntime;
+        have_min = 1;
+      }
+    }
+    if(p->state == RUNNABLE){
+      if(best == 0 || p->vruntime < best_v ||
+         (p->vruntime == best_v && p->pid < best->pid)){
+        best = p;
+        best_v = p->vruntime;
+      }
+    }
+    release(&p->lock);
+  }
+
+  if(have_min)
+    cfs_min_update(minv);
+  if(best == 0)
+    return 0;
+
+  // مرحله ۲: دوباره قفل می‌گیریم و بررسی می‌کنیم هنوز RUNNABLE است
+  acquire(&best->lock);
+  if(best->state != RUNNABLE){   // CPU دیگری برداشته؛ دور بعد
+    release(&best->lock);
+    return 1;
+  }
+  int s = (int)((uint64)CFS_PERIOD * best->weight / total_w);
+  if(s < CFS_MIN_GRAN)
+    s = CFS_MIN_GRAN;
+  best->slice = s;
+  best->slice_ticks = 0;
+
+  best->state = RUNNING;
+  c->proc = best;
+  swtch(&c->context, &best->context);
+  c->proc = 0;
+  release(&best->lock);
+  return 1;
+}
+
 // ضرایب glibc-style: a=1103515245, c=12345, m=2^31
 // مقدار m توان ۲ است (محاسبه ارزان) و a و c شرایط Hull-Dobell
 // را دارند (c فرد است، a-1 بر ۴ بخش‌پذیر است) پس دوره کامل 2^31 دارد.
@@ -73,6 +211,7 @@ procinit(void)
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
   initlock(&randlock, "rand");
+  initlock(&cfs_lock, "cfs");
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -149,12 +288,17 @@ found:
 
 
   p->queue = 3;
-p->queue_enter = ticks;
-p->wait_time = 0;
-p->burst = 2;
-p->confidence = 50;
-p->quantum_ticks = 0;
+  p->queue_enter = ticks;
+  p->wait_time = 0;
+  p->burst = 2;
+  p->confidence = 50;
+  p->quantum_ticks = 0;
 
+  p->nice = 0;
+  p->weight = NICE0_WEIGHT;
+  p->slice = CFS_MIN_GRAN;
+  p->slice_ticks = 0;
+  p->vruntime = cfs_min_get();   // = max(0, vruntime_min)
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);
@@ -580,6 +724,8 @@ mlfq_should_yield(void)
   return 0;
 }
 
+
+#endif
 int
 setsched(int burst, int conf)
 {
@@ -592,14 +738,16 @@ setsched(int burst, int conf)
   release(&p->lock);
   return 0;
 }
-#endif
-
 
 
 void
 scheduler(void)
 {
-  struct proc *p;
+
+  #ifndef CFS
+    struct proc *p;
+  #endif
+
   struct cpu *c = mycpu();
 
   c->proc = 0;
@@ -620,6 +768,15 @@ scheduler(void)
     } else {
       asm volatile("wfi");
     }
+  }
+  #elif defined(CFS)
+  for(;;){
+    intr_on();
+    intr_off();
+    if (cfs_schedule(c)==0){
+      asm volatile("wfi");
+    }
+  
   }
   #else
 
@@ -784,6 +941,9 @@ wakeup(void *chan)
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
         p->queue_enter = ticks;
+#ifdef CFS
+        cfs_place(p);
+#endif
       }
     }
     release(&p->lock);
@@ -809,6 +969,9 @@ kkill(int pid)
         // Wake process from sleep().
         p->state = RUNNABLE;
         p->queue_enter = ticks;
+#ifdef CFS
+        cfs_place(p);
+#endif
       }
       release(&p->lock);
       return 0;
@@ -895,6 +1058,9 @@ procdump(void)
     else
       state = "???";
     printk("%d %s %s", p->pid, state, p->name);
+    #ifdef CFS
+    printk(" nice=%d vruntime=%d", p->nice, (int)(p->vruntime / VRUNTIME_SCALE));
+#endif
     printk("\n");
   }
 }

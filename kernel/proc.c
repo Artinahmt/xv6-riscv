@@ -21,6 +21,14 @@ struct spinlock pid_lock;
 static struct spinlock randlock;
 static uint64 rseed = 12345;
 
+
+struct spinlock cfs_lock;       // ترتیب قفل: p->lock  ->  cfs_lock
+uint64 cfs_min_vruntime = 0;    // فقط افزایشی است
+
+
+
+
+
 // ---------- CFS ----------
 // جدول وزن Linux برای nice = -20 .. 19
 static const int nice_to_weight[40] = {
@@ -33,10 +41,26 @@ static const int nice_to_weight[40] = {
  /*  10 */   110,    87,    70,    56,    45,
  /*  15 */    36,    29,    23,    18,    15,
 };
+int
+setnice(int pid, int nice)
+{
+  struct proc *p;
 
-struct spinlock cfs_lock;       // ترتیب قفل: p->lock  ->  cfs_lock
-uint64 cfs_min_vruntime = 0;    // فقط افزایشی است
-
+  if(nice < NICE_MIN || nice > NICE_MAX)
+    return -1;
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->pid == pid && p->state != UNUSED){
+      p->nice = nice;
+      p->weight = nice_to_weight[nice - NICE_MIN];
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+#ifdef CFS
 uint64
 cfs_min_get(void)
 {
@@ -86,25 +110,7 @@ cfs_tick(void)
   return expired;
 }
 
-int
-setnice(int pid, int nice)
-{
-  struct proc *p;
 
-  if(nice < NICE_MIN || nice > NICE_MAX)
-    return -1;
-  for(p = proc; p < &proc[NPROC]; p++){
-    acquire(&p->lock);
-    if(p->pid == pid && p->state != UNUSED){
-      p->nice = nice;
-      p->weight = nice_to_weight[nice - NICE_MIN];
-      release(&p->lock);
-      return 0;
-    }
-    release(&p->lock);
-  }
-  return -1;
-}
 
 // یک دور زمان‌بندی CFS. اگر فرآیندی پیدا شد (یا برای تلاش مجدد) 1 برمی‌گرداند.
 static int
@@ -158,6 +164,8 @@ cfs_schedule(struct cpu *c)
   release(&best->lock);
   return 1;
 }
+
+#endif
 
 // ضرایب glibc-style: a=1103515245, c=12345, m=2^31
 // مقدار m توان ۲ است (محاسبه ارزان) و a و c شرایط Hull-Dobell
@@ -298,7 +306,9 @@ found:
   p->weight = NICE0_WEIGHT;
   p->slice = CFS_MIN_GRAN;
   p->slice_ticks = 0;
+  #ifdef CFS
   p->vruntime = cfs_min_get();   // = max(0, vruntime_min)
+  #endif
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);

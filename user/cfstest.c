@@ -2,7 +2,7 @@
 #include "kernel/stat.h"
 #include "user/user.h"
 
-#define DURATION 300   // تیک (هر تیک در QEMU حدود 0.1 ثانیه است)
+#define DURATION 300   
 
 struct result { int nice; long count; };
 
@@ -31,7 +31,7 @@ main(int argc, char *argv[])
     exit(1);
   }
 
-  int end = uptime() + DURATION;   // زمان پایان مشترک برای همه
+  int end = uptime() + DURATION; 
 
   for(int i = 0; i < n; i++){
     int pid = fork();

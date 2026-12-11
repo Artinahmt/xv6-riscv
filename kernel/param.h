@@ -13,7 +13,7 @@
 #define MAXPATH     128               // maximum file path name
 #define USERSTACK   1                 // user stack pages
 #define QUANTUM_RR  5     // کوانتوم نوبت گردشی (تیک)
-#define AGING_LIMIT 10   // آستانه افزایش سن (تیک)
+#define AGING_LIMIT 400   // آستانه افزایش سن (تیک)
 // ---- CFS ----
 #define NICE_MIN        (-20)
 #define NICE_MAX        19
